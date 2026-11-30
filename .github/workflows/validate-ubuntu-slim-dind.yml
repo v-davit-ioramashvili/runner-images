@@ -1,0 +1,114 @@
+name: Validate ubuntu-slim dockerd sidecar
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [validate/ubuntu-slim-dind]
+
+jobs:
+  dind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af
+          df -h /
+
+      - name: Build and test ubuntu-slim
+        working-directory: images/ubuntu-slim
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./test.sh
+
+      - name: Add runner user like the hosted image
+        run: |
+          # Approximates the internal wrapper image: runner user/group 1001 with passwordless sudo, USER runner
+          docker build -t slim-runner - <<'EOF'
+          FROM ubuntu-slim:test
+          RUN groupadd -g 1001 runner && useradd -m -u 1001 -g 1001 -s /bin/bash runner \
+              && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner
+          USER runner
+          EOF
+          docker image ls slim-runner
+          echo "Host cgroup: $(stat -fc %T /sys/fs/cgroup)"
+
+      - name: Run sidecar scenarios
+        run: |
+          DOCKERD_ARGS="-s overlay2 --data-root /docker/data --exec-root /docker/exec -H unix:///docker/docker.sock --group 1001"
+
+          # Same cgroup v2 nesting step the upstream docker:dind image runs before dockerd
+          NEST='if [ -f /sys/fs/cgroup/cgroup.controllers ]; then mkdir -p /sys/fs/cgroup/init; xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :; sed -e "s/ / +/g" -e "s/^/+/" < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control; fi;'
+
+          runner_checks() {
+            docker run --rm -i \
+              -v sock:/docker -v work:/home/runner/work \
+              -e DOCKER_HOST=unix:///docker/docker.sock \
+              -w /home/runner/work slim-runner bash -s <<'EOF'
+          check() { local d="$1"; shift; if out=$("$@" 2>&1); then echo "PASS: $d"; else echo "FAIL: $d"; fi; echo "$out" | sed 's/^/    /' | tail -15; }
+          id
+          check "daemon reachable" docker version --format 'server {{.Server.Version}}'
+          check "driver/cgroup" docker info --format '{{.Driver}} cgroup v{{.CgroupVersion}} {{.CgroupDriver}}'
+          check "docker run" docker run --rm hello-world
+          check "docker build" bash -c 'printf "FROM alpine\nRUN echo built\n" | docker build -q -t probe -'
+          echo "from-runner" > in.txt
+          check "workspace bind mount read" docker run --rm -v "$PWD:/w" alpine cat /w/in.txt
+          check "workspace bind mount write" docker run --rm -v "$PWD:/w" alpine sh -c 'echo from-container > /w/out.txt'
+          check "owner of container-written file" stat -c '%U:%G %a' out.txt
+          check "runner can delete it without sudo" rm -f out.txt
+          check "runner can list /docker/data" ls /docker/data
+          check "service container with port" bash -c 'docker run -d --name web -p 8080:80 nginx:alpine >/dev/null && sleep 3 && docker exec web wget -qO- localhost >/dev/null && echo nginx-ok; docker rm -f web >/dev/null'
+          check "long-running container for cgroup check" docker run -d --name sleeper alpine sleep 600
+          EOF
+          }
+
+          scenario() {
+            local name="$1"; shift
+            echo "::group::$name"
+            docker rm -f dind >/dev/null 2>&1 || true
+            docker volume rm -f sock work >/dev/null 2>&1 || true
+            docker volume create sock >/dev/null; docker volume create work >/dev/null
+            # Fresh work volume must be writable by runner (ACI emptyDir is created world-writable)
+            docker run --rm -u 0 -v work:/w alpine chmod 777 /w
+            docker run -d --name dind --privileged -v sock:/docker -v work:/home/runner/work "$@"
+            for i in $(seq 1 20); do docker exec dind test -S /docker/docker.sock 2>/dev/null && break; sleep 1; done
+            echo "--- dockerd state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' dind)"
+            docker logs dind 2>&1 | grep -iE 'level=(error|fatal)|permission|overlay|cgroup' | head -15 || true
+            if docker exec dind test -S /docker/docker.sock 2>/dev/null; then
+              runner_checks || true
+              pid=$(pgrep -f "sleep 600" | head -1)
+              echo "--- dockerd container cgroup:  $(cat /proc/$(docker inspect -f '{{.State.Pid}}' dind)/cgroup)"
+              [ -n "$pid" ] && echo "--- user container cgroup:     $(cat /proc/$pid/cgroup)"
+            else
+              echo "SKIP runner checks: socket never appeared"
+            fi
+            docker logs dind > "logs-$(echo "$name" | tr ' /' '__').txt" 2>&1 || true
+            echo "::endgroup::"
+          }
+
+          scenario "A Pavel exact - image default user" \
+            --entrypoint dockerd slim-runner $DOCKERD_ARGS
+
+          scenario "B root user" \
+            -u 0 --entrypoint dockerd slim-runner $DOCKERD_ARGS
+
+          scenario "C sudo dockerd" \
+            --entrypoint sudo slim-runner dockerd $DOCKERD_ARGS
+
+          scenario "D root user with cgroup nesting" \
+            -u 0 --entrypoint bash slim-runner -c "$NEST exec dockerd $DOCKERD_ARGS"
+
+          scenario "E data-root on container filesystem" \
+            -u 0 --entrypoint dockerd slim-runner -s overlay2 --data-root /var/lib/docker --exec-root /docker/exec -H unix:///docker/docker.sock --group 1001
+
+          docker rm -f dind >/dev/null 2>&1 || true
+
+      - name: Upload dockerd logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dockerd-logs
+          path: logs-*.txt
