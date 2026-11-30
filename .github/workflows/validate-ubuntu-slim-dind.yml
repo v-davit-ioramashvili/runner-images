@@ -50,6 +50,8 @@ jobs:
               -w /home/runner/work slim-runner bash -s <<'EOF'
           check() { local d="$1"; shift; if out=$("$@" 2>&1); then echo "PASS: $d"; else echo "FAIL: $d"; fi; echo "$out" | sed 's/^/    /' | tail -15; }
           id
+          # Docker resets an empty named volume to the mount point's root:755 on first mount; ACI emptyDir does not
+          sudo chmod 777 /home/runner/work
           check "daemon reachable" docker version --format 'server {{.Server.Version}}'
           check "driver/cgroup" docker info --format '{{.Driver}} cgroup v{{.CgroupVersion}} {{.CgroupDriver}}'
           check "docker run" docker run --rm hello-world
@@ -76,7 +78,8 @@ jobs:
             docker run -d --name dind --privileged -v sock:/docker -v work:/home/runner/work "$@"
             for i in $(seq 1 20); do docker exec dind test -S /docker/docker.sock 2>/dev/null && break; sleep 1; done
             echo "--- dockerd state: $(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' dind)"
-            docker logs dind 2>&1 | grep -iE 'level=(error|fatal)|permission|overlay|cgroup' | head -15 || true
+            docker logs dind 2>&1 | grep -iE 'level=(error|fatal)|permission|overlay|cgroup|root' | head -15 || true
+            docker logs dind 2>&1 | tail -5
             if docker exec dind test -S /docker/docker.sock 2>/dev/null; then
               runner_checks || true
               pid=$(pgrep -f "sleep 600" | head -1)
