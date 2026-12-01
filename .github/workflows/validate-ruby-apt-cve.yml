@@ -13,23 +13,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install valgrind
-        run: sudo apt-get install -y -qq valgrind >/dev/null && valgrind --version
+        run: sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq valgrind >/dev/null && valgrind --version
       - name: Image system Ruby (apt)
         run: |
           echo "ImageVersion=$ImageVersion pkg=$(dpkg-query -W -f='${Version}' 'libruby3.*' | head -1)"
-          valgrind --error-exitcode=99 /usr/bin/ruby poc.rb > out.txt 2>&1; rc=$?
+          valgrind --error-exitcode=99 /usr/bin/ruby poc.rb > out.txt 2>&1 && rc=0 || rc=$?
           echo "RESULT ${{ matrix.os }} system $(/usr/bin/ruby -e 'print RUBY_VERSION') rc=$rc invalid_writes=$(grep -c 'Invalid write' out.txt)"
           grep -m3 -A4 'Invalid write' out.txt || true
       - name: Fixed control (toolcache 3.3.14)
         run: |
           r=$(ls -d /opt/hostedtoolcache/Ruby/3.3.14/x64/bin)
-          valgrind --error-exitcode=99 $r/ruby poc.rb > out.txt 2>&1; rc=$?
+          valgrind --error-exitcode=99 $r/ruby poc.rb > out.txt 2>&1 && rc=0 || rc=$?
           echo "RESULT ${{ matrix.os }} toolcache-3.3.14 rc=$rc invalid_writes=$(grep -c 'Invalid write' out.txt)"
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3.13'
       - name: Vulnerable control (3.3.13)
         run: |
-          valgrind --error-exitcode=99 $(which ruby) poc.rb > out.txt 2>&1; rc=$?
+          valgrind --error-exitcode=99 $(which ruby) poc.rb > out.txt 2>&1 && rc=0 || rc=$?
           echo "RESULT ${{ matrix.os }} $(ruby -e 'print RUBY_VERSION') rc=$rc invalid_writes=$(grep -c 'Invalid write' out.txt)"
           grep -m1 -A6 'Invalid write' out.txt || true
