@@ -1,4 +1,4 @@
-# TEMPORARY: checks whether the apt Ruby on the deployed Ubuntu images has the Nov 2026 Ruby security fixes.
+# TEMPORARY: behaviour test for CVE-2026-132825 (sharp s case-map heap overflow) on the image Rubies.
 name: Check Ubuntu apt Ruby CVE status
 on:
   push:
@@ -11,14 +11,25 @@ jobs:
         os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Installed vs available apt Ruby
+      - uses: actions/checkout@v5
+      - name: Install valgrind
+        run: sudo apt-get install -y -qq valgrind >/dev/null && valgrind --version
+      - name: Image system Ruby (apt)
         run: |
-          echo "ImageVersion=$ImageVersion"
-          pkg=$(dpkg-query -W -f='${Package}\n' 'libruby*' | grep -E '^libruby[0-9.]+$' | head -1)
-          echo "PKG=$pkg"
-          echo "INSTALLED=$(dpkg-query -W -f='${Version}' $pkg)"
-          sudo apt-get update -qq >/dev/null 2>&1
-          apt-cache policy $pkg | sed -n 1,4p
-          echo "--- latest changelog entries"
-          apt-get changelog $pkg 2>/dev/null | grep -E '^ruby|CVE-' | head -15
-          echo "--- mentions of CVE-2026-33210: $(apt-get changelog $pkg 2>/dev/null | grep -c 'CVE-2026-33210')"
+          echo "ImageVersion=$ImageVersion pkg=$(dpkg-query -W -f='${Version}' 'libruby3.*' | head -1)"
+          valgrind --error-exitcode=99 /usr/bin/ruby poc.rb > out.txt 2>&1; rc=$?
+          echo "RESULT ${{ matrix.os }} system $(/usr/bin/ruby -e 'print RUBY_VERSION') rc=$rc invalid_writes=$(grep -c 'Invalid write' out.txt)"
+          grep -m3 -A4 'Invalid write' out.txt || true
+      - name: Fixed control (toolcache 3.3.14)
+        run: |
+          r=$(ls -d /opt/hostedtoolcache/Ruby/3.3.14/x64/bin)
+          valgrind --error-exitcode=99 $r/ruby poc.rb > out.txt 2>&1; rc=$?
+          echo "RESULT ${{ matrix.os }} toolcache-3.3.14 rc=$rc invalid_writes=$(grep -c 'Invalid write' out.txt)"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3.13'
+      - name: Vulnerable control (3.3.13)
+        run: |
+          valgrind --error-exitcode=99 $(which ruby) poc.rb > out.txt 2>&1; rc=$?
+          echo "RESULT ${{ matrix.os }} $(ruby -e 'print RUBY_VERSION') rc=$rc invalid_writes=$(grep -c 'Invalid write' out.txt)"
+          grep -m1 -A6 'Invalid write' out.txt || true
