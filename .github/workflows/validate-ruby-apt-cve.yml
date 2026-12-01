@@ -1,0 +1,24 @@
+# TEMPORARY: checks whether the apt Ruby on the deployed Ubuntu images has the Nov 2026 Ruby security fixes.
+name: Check Ubuntu apt Ruby CVE status
+on:
+  push:
+    branches: ['validate/ruby-apt-cve*']
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Installed vs available apt Ruby
+        run: |
+          echo "ImageVersion=$ImageVersion"
+          pkg=$(dpkg-query -W -f='${Package}\n' 'libruby*' | grep -E '^libruby[0-9.]+$' | head -1)
+          echo "PKG=$pkg"
+          echo "INSTALLED=$(dpkg-query -W -f='${Version}' $pkg)"
+          sudo apt-get update -qq >/dev/null 2>&1
+          apt-cache policy $pkg | sed -n 1,4p
+          echo "--- latest changelog entries"
+          apt-get changelog $pkg 2>/dev/null | grep -E '^ruby|CVE-' | head -15
+          echo "--- mentions of CVE-2026-33210: $(apt-get changelog $pkg 2>/dev/null | grep -c 'CVE-2026-33210')"
