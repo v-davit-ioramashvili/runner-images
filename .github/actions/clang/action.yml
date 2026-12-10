@@ -1,5 +1,5 @@
-name: Create and expand 7z archive
-description: Create and expand 7z archive
+name: Build with clang
+description: Build and run C and C++ samples with clang
 runs:
   using: composite
   steps:
@@ -15,5 +15,5 @@ runs:
       shell: bash
       working-directory: src/clang/sample
       run: |
-        clang++ -std=c++20 -Wall main.cpp -o main.exe
-        ./main.exe
+        clang++ -std=c++20 -Wall main.cpp -o main
+        ./main
