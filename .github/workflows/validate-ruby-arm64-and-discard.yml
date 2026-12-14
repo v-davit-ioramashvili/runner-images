@@ -1,0 +1,52 @@
+name: Validate Ruby arm64 toolcache and ext4 discard
+on:
+  push:
+    branches: [validate/ruby-arm64-and-discard]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ruby:
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [shipped, renamed]
+    steps:
+      - name: Show and prepare the toolcache
+        shell: pwsh
+        run: |
+          "image: $env:ImageOS $env:ImageVersion"
+          $root = "C:\hostedtoolcache\windows\Ruby"
+          Get-ChildItem "$root\*" | Select-Object FullName
+          if ("${{ matrix.layout }}" -eq "renamed") {
+            foreach ($v in Get-ChildItem $root -Directory) {
+              Rename-Item "$($v.FullName)\aarch64" "arm64"
+              Rename-Item "$($v.FullName)\aarch64.complete" "arm64.complete"
+            }
+          }
+          Get-ChildItem "$root\*" | Select-Object FullName
+      - uses: ruby/setup-ruby@v1
+        id: ruby
+        with:
+          ruby-version: '3.4'
+      - name: Check the result
+        shell: pwsh
+        run: |
+          (Get-Command ruby).Source
+          ruby -v
+          gem install bcrypt --no-document
+          ruby -e "require 'bcrypt'; puts BCrypt::Password.create('x')"
+  discard:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3]
+    steps:
+      - name: Compare ordered and writeback with discard
+        run: |
+          echo "image: $ImageOS $ImageVersion"; grep . /sys/class/dmi/id/sys_vendor; uname -r
+          findmnt -no OPTIONS /; systemctl list-timers fstrim.timer --all || true
+          lsblk -o NAME,SIZE,TYPE,MOUNTPOINT,MODEL,DISC-MAX
+          df -h
