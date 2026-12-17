@@ -48,6 +48,12 @@ if is_ubuntu22; then
     done
 fi
 
+if is_ubuntu22; then
+    echo "PROBE: cargo install over the prebuilt tools"
+    cargo install --locked cbindgen cargo-audit cargo-outdated 2>&1 | sed 's/^/PROBE: /'
+    cargo install --list | sed 's/^/PROBE: /'
+fi
+
 # Cleanup Cargo cache
 rm -rf ${CARGO_HOME}/registry/*
 
