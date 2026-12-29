@@ -42,6 +42,8 @@ function Disable-WindowsUpdate {
 
 # Enable $ErrorActionPreference='Stop' for AllUsersAllHosts
 Add-Content -Path $profile.AllUsersAllHosts -Value '$ErrorActionPreference="Stop"'
+# The progress bar makes downloads in Windows PowerShell many times slower
+Add-Content -Path $profile.AllUsersAllHosts -Value '$ProgressPreference="SilentlyContinue"'
 
 Write-Host "Setting system time zone to UTC"
 Set-TimeZone -Id "UTC" -ErrorAction Stop
